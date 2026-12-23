@@ -26,7 +26,7 @@ library(RColorBrewer)
 
 # Read in atlas
 ```{r}
-atlas <- readRDS("C:/Users/cat14/OneDrive - Johns Hopkins/Farber_Lab/Basecaller contents/atlas_paper/260212_WT_atlas_v2_cell_cycle.rds")
+atlas <- readRDS("C:/Users/cat14/OneDrive/Documents/Farber_lab_local_code/Atlas paper/261222_WT_snRNAseq_atlas_v3.rds")
 ```
 
 # Calculate proportions of cell cycle phases
@@ -60,26 +60,42 @@ cell_cycle_by_cell_type_2_time <- ggplot(cell_cycle_data_phase_cell_type_2_time,
   geom_bar(position = "fill", stat = "identity") + 
   labs(x = "Cell Type", y = "Proportion of Cells", fill = "Cell Cycle\nPhase") +
   facet_wrap(~Cond, ncol = 6) + scale_fill_manual(values = c("#fb9a99", "#1f78b4", "#33a02c")) +
-  coord_flip() + scale_x_discrete(breaks = lvls[seq(1, length(lvls), by = 2)]) +
+  coord_flip()  +
   theme_minimal()  + theme(legend.position = "left", text = element_text(family = "sans", size = 14), legend.key.size = unit(0.125, "in"), strip.text = element_text(size = 12), panel.spacing = unit(0.1, "lines")) + 
   scale_y_continuous(breaks = c(0, 0.5, 1), labels = c(0, 0.5, 1))
 cell_cycle_by_cell_type_2_time
 ```
 ```{r}
-save_plot("260623_full_cluster_by_cycling_barplot_2x.png", cell_cycle_by_cell_type_2_time, base_height = 20, base_width = 6)
-save_plot("260623_full_cluster_by_cycling_barplot_2x.svg", cell_cycle_by_cell_type_2_time, base_height = 20, base_width = 6)
+save_plot("261222_full_cluster_by_cycling_barplot_v3_2x.svg", cell_cycle_by_cell_type_2_time, base_height = 20, base_width = 6)
 ```
-
 # Read in significant results
 ```{r}
 cell_cycle_propeller <- read_csv("C:/Users/cat14/OneDrive - Johns Hopkins/Farber_Lab/Basecaller contents/atlas_paper/260212_Cell_cycle_proportions_by_cluster_propeller_results.csv")
 ```
-
-# Get just significant clusters proportion data
+# Update these annotations
+## Get tree clusters to short_cell_type_cluster info
 ```{r}
-sig_cell_type_clusters <- cell_cycle_propeller %>% filter(FDR <= 0.05) %>% select(cluster) %>%
+tree_clusters_to_short_cell_type_cluster <- atlas@meta.data %>% select(tree_clusters, short_cell_type_cluster) %>% unique()
+```
+## Pull tree clusters from propeller output
+```{r}
+cell_cycle_propeller <- cell_cycle_propeller %>% separate_wider_delim(cols = "cluster", delim = "_", names = c(NA, "tree_clusters"))
+```
+## Bind these together
+```{r}
+cell_cycle_propeller <- cell_cycle_propeller %>% left_join(tree_clusters_to_short_cell_type_cluster, by = "tree_clusters")
+```
+## Save this updated propeller output
+```{r}
+write.csv(cell_cycle_propeller, "261222_Cell_cycle_proportions_by_cluster_propeller_results_v3.csv")
+```
+
+
+# Get significant clusters
+```{r}
+sig_cell_type_clusters <- cell_cycle_propeller %>% filter(FDR <= 0.05) %>% select(short_cell_type_cluster) %>%
   unique()
-sig_cluster_proportions <- filter(cell_cycle_data_phase_cell_type_2_time, short_cell_type_cluster %in% sig_cell_type_clusters$cluster)
+sig_cluster_proportions <- filter(cell_cycle_data_phase_cell_type_2_time, short_cell_type_cluster %in% sig_cell_type_clusters$short_cell_type_cluster)
 ```
 
 # Plot it
@@ -94,9 +110,10 @@ sig_cell_cycle_by_cell_type <- ggplot(sig_cluster_proportions, aes(x = short_cel
 sig_cell_cycle_by_cell_type
 ```
 ```{r}
-save_plot("260623_significant_cell_cycle_changes_proportions_barplot.png", sig_cell_cycle_by_cell_type, base_height = 5, base_width = 3.5)
-save_plot("260623_significant_cell_cycle_changes_proportions_barplot.svg", sig_cell_cycle_by_cell_type, base_height = 5, base_width = 3.5)
+save_plot("261223_significant_cell_cycle_changes_proportions_barplot.svg", sig_cell_cycle_by_cell_type, base_height = 5, base_width = 3.5)
 ```
+
+
 
 # Session info
 ```{r}

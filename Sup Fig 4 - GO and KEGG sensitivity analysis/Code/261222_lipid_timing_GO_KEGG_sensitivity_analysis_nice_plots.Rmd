@@ -1,0 +1,201 @@
+---
+title: "LRT GO and KEGG with lipid timing sensitivity analysis"
+author: "Cat Brown"
+output:
+  html_notebook:
+    toc: yes
+    toc_float: yes
+---
+
+# Load libraries
+```{r, message=FALSE}
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+library(tidyverse)
+library(writexl)
+library(readxl)
+library(cowplot)
+library(svglite)
+library(pheatmap)
+library(ggpattern)
+``` 
+
+
+
+# Read in LRT results
+```{r}
+LRT <- read.csv("C:/Users/cat14/OneDrive - Johns Hopkins/Farber_Lab/Atlas paper/Brown_Biederman_et_al_2026_code_and_figures/Sup Data - DEGs LRT and pairwise/251211_DESeq_LRT_all_times_filtered_DE_results.csv")
+```
+
+# Read in Atlas
+```{r}
+atlas <- readRDS("C:/Users/cat14/OneDrive - Johns Hopkins/Farber_Lab/Basecaller contents/atlas_paper/260212_WT_atlas_v2_cell_cycle.rds")
+```
+
+# Read in lipid timings
+```{r}
+lipid_timings <- read_xlsx("C:/Users/cat14/OneDrive/Documents/Farber_lab_local_code/Atlas paper/261218_lipid_timing_by_cluster_sensitivity_options.xlsx")
+```
+
+# Read in response group info
+```{r}
+response_groups <- read.csv("C:/Users/cat14/OneDrive - Johns Hopkins/Farber_Lab/Atlas paper/Brown_Biederman_et_al_2026_code_and_figures/Fig 3 - LRT DE/Fig3_Code/Making Figures/260219_LRT_response_groups.csv") 
+```
+
+# Get unique LRT genes
+```{r}
+genes <- LRT %>% select("gene") %>% unique() %>% unlist()
+```
+
+
+# Get system info
+```{r}
+annotation_data <- atlas@meta.data %>% group_by(short_cell_type_cluster) %>% 
+  select(c(short_cell_type_cluster, system)) %>% unique()
+annotation_data$short_cell_type_cluster <- str_replace_all(annotation_data$short_cell_type_cluster, "_", "-")
+```
+
+# Remove atlas for space
+```{r}
+rm(atlas)
+```
+
+
+```{r}
+response_groups$response_groups = as.character(response_groups$response_groups)
+response_groups <- response_groups %>% mutate(response_type = case_when(
+  response_groups == "1" ~ "Extended",
+  response_groups == "2" ~ "30 min",
+  response_groups == "3" ~ "Chase",
+  response_groups == "4" ~ "Downregulated",
+  response_groups == "5" ~ "Long Feed",
+  response_groups == "6" ~ "Early"
+))
+```
+
+# Figuring out lipid flux details
+```{r}
+response_groups <- response_groups %>% separate_wider_delim(cols = "gene_cluster", delim = "_", names = c("gene", "cluster"))
+```
+```{r}
+lipid_timings$cell_type_cluster <- str_replace_all(lipid_timings$cell_type_cluster, "_", "-")
+response_lipid <- left_join(response_groups, lipid_timings, by = c("cluster" = "cell_type_cluster"))
+```
+# Pivot the response lipid longer so that I have a single column of response timings
+```{r}
+response_lipid <- response_lipid %>% pivot_longer(cols = 5:9, names_to = "Assumption", values_to = "Lipid_timing")
+```
+
+
+# Make column on whether it could be flux
+```{r}
+response_lipid <- response_lipid %>% mutate(Mechanism = case_when(
+  Lipid_timing == "t1-15HF" ~ "Direct",
+  (Lipid_timing == "t3-60HF") & (response_groups %in% c("3", "5")) ~ "Direct",
+  (Lipid_timing == "t5-240HF") & (response_groups == "3") ~ "Direct",
+  (Lipid_timing == "t2-30HF") & (response_groups %in% c("3", "5", "2")) ~ "Direct",
+  .default = "Signaling"
+))
+```
+
+# Add packages for GO analysis
+```{r, message=FALSE}
+library(clusterProfiler)
+library(enrichplot)
+library(org.Dr.eg.db)
+```
+
+# GO analysis for response groups
+```{r}
+response_group_GO <- compareCluster(gene~response_type+Mechanism+Assumption, data = response_lipid, fun = "enrichGO", OrgDb = org.Dr.eg.db, 
+                         keyType = "SYMBOL")
+```
+
+# Plot it
+```{r, fig.width=6, fig.height=5}
+response_group_GO_plot <- dotplot(response_group_GO, x = "Assumption", showCategory = 10, label_format = function(x) stringr::str_wrap(x, width=38)) + 
+  labs(x = "Assumption") + facet_grid(~Mechanism+response_type) + theme_minimal() +
+  scale_size(range = c(1, 3.5)) + set_enrichplot_color(type = 'fill', transform = 'log10') +
+  theme(text = element_text(size = 7, family = "sans"), axis.title = element_text(size = 8), 
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
+response_group_GO_plot
+```
+
+# Save GO output
+```{r}
+saveRDS(response_group_GO, "261222_atlas_paper_LRT_response_group_mechanism_GO_result_sensitivity_analysis.rds")
+```
+
+# Change the really small p-values so that we can see something in GO
+```{r}
+response_group_GO@compareClusterResult$p.adjust[response_group_GO@compareClusterResult$p.adjust<(1e-10)] <- 1e-10
+```
+
+# Plot it
+```{r, fig.width=6.5, fig.height=5}
+response_group_GO_plot_2 <- dotplot(response_group_GO, x = "Assumption", showCategory = 5, label_format = function(x) stringr::str_wrap(x, width=38)) + 
+  labs(x = "Assumption") + facet_grid(~response_type+Mechanism) + theme_minimal() +
+  scale_size(range = c(1, 3.5)) + set_enrichplot_color(type = 'fill', transform = 'log10') +
+  theme(text = element_text(size = 6, family = "sans"), axis.title = element_text(size = 8), 
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1), legend.key.width = unit(0.1, "in"))
+response_group_GO_plot_2
+```
+```{r}
+save_plot("261222_lipid_timing_sensitivity_GO_plot.svg", response_group_GO_plot_2, base_height = 5, base_width = 6.5)
+```
+
+# Convert names
+```{r}
+ENTREZID <- bitr(response_lipid$gene, fromType = "SYMBOL", toType = "ENTREZID", OrgDb = "org.Dr.eg.db")
+ENTREZID <- ENTREZID[order(ENTREZID$SYMBOL), ]
+ENTREZID <- ENTREZID[!duplicated(ENTREZID$SYMBOL), ]
+response_lipid$ENTREZID <- ENTREZID$ENTREZID[match(response_lipid$gene, ENTREZID$SYMBOL)]
+```
+
+```{r}
+response_group_KEGG <- compareCluster(ENTREZID~response_type+Mechanism+Assumption, data = response_lipid, fun = "enrichKEGG", organism = "dre")
+```
+
+```{r}
+response_group_KEGG_plot <- dotplot(response_group_KEGG, x = "Assumption", showCategory = 10, label_format = function(x) stringr::str_wrap(x, width=38)) + 
+  labs(x = "Assumption") + facet_grid(~Mechanism+response_type) + theme_minimal() +
+  scale_size(range = c(1, 3.5)) + set_enrichplot_color(type = 'fill', transform = 'log10') +
+  theme(text = element_text(size = 7, family = "sans"), axis.title = element_text(size = 8), 
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
+response_group_KEGG_plot
+```
+
+# Save KEGG output
+```{r}
+saveRDS(response_group_KEGG, "261222_atlas_paper_LRT_response_group_mechanism_KEGG_result_sensitivity_analysis.rds")
+```
+
+# Change the really small p-values so that we can see something in GO
+```{r}
+response_group_KEGG@compareClusterResult$p.adjust[response_group_KEGG@compareClusterResult$p.adjust<(1e-10)] <- 1e-10
+```
+
+```{r, fig.width=6.5, fig.height=5}
+response_group_KEGG_plot_2 <- dotplot(response_group_KEGG, x = "Assumption", showCategory = 5, label_format = function(x) stringr::str_wrap(x, width=38)) + 
+  labs(x = "Assumption") + facet_grid(~response_type+Mechanism) + theme_minimal() +
+  scale_size(range = c(1, 3.5)) + set_enrichplot_color(type = 'fill', transform = 'log10') +
+  theme(text = element_text(size = 6, family = "sans"), axis.title = element_text(size = 8), 
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1), legend.key.width = unit(0.1, "in"))
+response_group_KEGG_plot_2
+```
+```{r}
+save_plot("261222_lipid_timing_sensitivity_KEGG_plot.svg", response_group_KEGG_plot_2, base_height = 5, base_width = 6.5)
+```
+# What if I make it one combined plot
+```{r, fig.height=10, fig.width=6}
+response_group_GO_plot_2/response_group_KEGG_plot_2 + plot_layout(axes = "collect_x")
+```
+I think the axis labels will be lost. Going to save as 2 plots and then combine in illustrator
+
+# Session info
+```{r}
+sessionInfo()
+```
+

@@ -1,0 +1,249 @@
+---
+title: "Annotation v1.4 and DE for all cell type clusters v1.4"
+author: "Cat Brown and Michelle Biederman"
+date: "2/13/25"
+output:
+  html_notebook:
+    toc: yes
+    toc_float: yes
+---
+
+Code from Cat Brown home/cbrown/241118_atlas_v1_3_creation_and_DE.Rmd
+
+8-16-24 changed to updated atlas v1.1 annotations 9-23-24 Cat updated 240923_atlas_v1_2_creation_and_DE.Rmd http://basecaller.ciwemb.edu/home/cbrown/240923_atlas_v1_2_creation_and_DE.Rmd 
+11-18-24 Cat updated 241118_atlas_v1_3_creation_and_DE.Rmd http://basecaller.ciwemb.edu/home/cbrown/241118_atlas_v1_3_creation_and_DE.Rmd 
+1-13-25 Updating to v1.4 with short cell type annotations (10 or fewer characters, each) Adding metadata part is based on Michelleâ€™s code in 240814_v1_1_all_annotations_and_metadata.Rmd. DEseq code I previously wrote and run on v1.2
+2-13-25 Updating to v1.4 with short cell type cluster annotations (10 or fewer characters, each+cluster) Adding metadata part is based on Michelleâ€™s code in 240814_v1_1_all_annotations_and_metadata.Rmd. DEseq code I previously wrote and run on v1.2. 
+
+# Purpose
+
+I am not satisfied with some of the annotations, and am wondering if some of the more ambiguous clusters are part of the bigger responses.
+
+# Load libraries
+
+```{r}
+.libPaths("/apps/R/4.3.2/seurat/5.1.0")
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+library(tidyverse)
+library(writexl)
+library(readxl)
+library(cowplot)
+library(DESeq2)
+```
+
+# Load data
+
+```{r}
+MB.combined <- readRDS("/mnt/sequence/home/biederman/230602_v1/filtered/250113_atlas_v1_4.rds")
+MB.combined
+```
+
+```{r}
+head(MB.combined@meta.data)
+```
+
+# Add short_cell_type_cluster to metadata
+
+```{r}
+MB.combined@meta.data <- unite(MB.combined@meta.data, short_cell_type_cluster, short_cell_type, seurat_clusters, sep = "_", remove = FALSE)
+head(MB.combined@meta.data)
+```
+
+# Running DE for all celltypes with new metadata cell_type_general
+
+## Aggregate Expression
+
+```{r}
+pseudo_ct <- AggregateExpression(MB.combined, assays = "RNA", return.seurat = T, group.by = c("short_cell_type_cluster", "condition", "sample_name"))
+```
+
+# Check naming of cells in pseudo
+
+```{r}
+head(Cells(pseudo_ct))
+```
+
+# Add metadata column for condition and cluster and set idents
+
+```{r}
+ct=NULL
+conditions=NULL
+ct.condition = NULL
+for (element in Cells(pseudo_ct)){
+  split_element <- strsplit(element, "_")
+  ct=c(ct, split_element[[1]][1])
+  conditions=c(conditions, split_element[[1]][2])
+  ct.condition =c(ct.condition, paste(split_element[[1]][1], split_element[[1]][2], sep = "."))
+}
+
+pseudo_ct$ct <- ct
+pseudo_ct$condition <- conditions
+pseudo_ct$ct.condition <-ct.condition
+Idents(pseudo_ct) <- "ct.condition"
+```
+
+# Time comparisons I care about
+
+```{r}
+times <- c("t1-15HF.t0-UF", "t2-30HF.t0-UF", "t3-60HF.t0-UF", "t4-120HF.t0-UF", "t5-240HF.t0-UF", "t2-30HF.t1-15HF", "t3-60HF.t2-30HF", "t4-120HF.t3-60HF", "t5-240HF.t4-120HF")
+```
+
+# Cluster list for running DE
+
+```{r}
+unique_ct <- unique(ct)
+```
+
+# Run DE
+
+```{r}
+ct_DE =NULL
+filtered_ct_DE = NULL
+ct_no_sig_DE = NULL
+ct_sig_DE = NULL
+bad_ct_time_combos = NULL
+for (celltype in unique_ct){
+  celltype_DE=NULL
+  filtered_celltype_DE=NULL
+  for (t in times){
+    tryCatch({
+      t1=strsplit(t, "[.]")[[1]][1]
+      t2=strsplit(t, "[.]")[[1]][2]
+      sample = subset(pseudo_ct, (condition %in% c(t1, t2)) & (ct == celltype))
+      dds <- DESeqDataSetFromMatrix(countData = sample@assays$RNA$counts, 
+                                  colData = sample@meta.data,
+                                design = ~condition)
+      dds$condition <- relevel(dds$condition, ref = t2)
+      dds <- DESeq(dds, test = "LRT", useT = TRUE, minmu = 1e-6, minReplicatesForReplace = Inf, reduced = ~1)
+      res <- results(dds, alpha = 0.05)
+      res <- rownames_to_column(data.frame(res), "gene")
+      res$time <- t
+      res$celltype <- celltype
+      celltype_DE = rbind(celltype_DE, res)},
+      error = function(err){
+        bad_ct_time_combos <- c(bad_ct_time_combos, paste(celltype, t, sep = "_"))
+      }
+    )
+  }
+  filtered_celltype_DE <- filter(celltype_DE, padj <= 0.05)
+  ct_DE <- rbind(ct_DE, celltype_DE)
+  if (dim(filtered_celltype_DE)[1] == 0){
+    ct_no_sig_DE <- c(ct_no_sig_DE, celltype)
+  }
+  else {
+    ct_sig_DE <- c(ct_sig_DE, celltype)
+    filtered_ct_DE <- rbind(filtered_ct_DE, filtered_celltype_DE)
+  }
+}
+```
+
+# save DE results short_celltype
+
+```{r}
+write_csv(ct_DE, "250113_short_celltype_cluster_DESeq_whole_atlas_v1_4_full_results.csv")
+write_csv(filtered_ct_DE, "250113_short_celltype_cluster_DESeq_whole_atlas_v1_4_filtered_results.csv")
+```
+
+# Running DE for all clusters with new metadata short_cell_type_cluster
+
+## Aggregate Expression
+
+```{r}
+pseudo_ct <- AggregateExpression(MB.combined, assays = "RNA", return.seurat = T, group.by = c("short_cell_type_cluster", "condition", "sample_name"))
+```
+
+## Check naming of cells in pseudo
+
+```{r}
+head(Cells(pseudo_ct))
+```
+
+## Add metadata column for condition and cluster and set idents
+
+```{r}
+ct=NULL
+conditions=NULL
+ct.condition = NULL
+for (element in Cells(pseudo_ct)){
+  split_element <- strsplit(element, "_")
+  ct=c(ct, split_element[[1]][1])
+  conditions=c(conditions, split_element[[1]][2])
+  ct.condition =c(ct.condition, paste(split_element[[1]][1], split_element[[1]][2], sep = "."))
+}
+
+pseudo_ct$ct <- ct
+pseudo_ct$condition <- conditions
+pseudo_ct$ct.condition <-ct.condition
+Idents(pseudo_ct) <- "ct.condition"
+```
+
+## Time comparisons I care about
+
+```{r}
+times <- c("t1-15HF.t0-UF", "t2-30HF.t0-UF", "t3-60HF.t0-UF", "t4-120HF.t0-UF", "t5-240HF.t0-UF", "t2-30HF.t1-15HF", "t3-60HF.t2-30HF", "t4-120HF.t3-60HF", "t5-240HF.t4-120HF")
+```
+
+## Cluster list for running DE
+
+```{r}
+unique_ct <- unique(ct)
+```
+
+## Run DE
+
+```{r}
+ct_DE =NULL
+filtered_ct_DE = NULL
+ct_no_sig_DE = NULL
+ct_sig_DE = NULL
+bad_ct_time_combos = NULL
+for (celltype in unique_ct){
+  celltype_DE=NULL
+  filtered_celltype_DE=NULL
+  for (t in times){
+    tryCatch({
+      t1=strsplit(t, "[.]")[[1]][1]
+      t2=strsplit(t, "[.]")[[1]][2]
+      sample = subset(pseudo_ct, (condition %in% c(t1, t2)) & (ct == celltype))
+      dds <- DESeqDataSetFromMatrix(countData = sample@assays$RNA$counts, 
+                                  colData = sample@meta.data,
+                                design = ~condition)
+      dds$condition <- relevel(dds$condition, ref = t2)
+      dds <- DESeq(dds, test = "LRT", useT = TRUE, minmu = 1e-6, minReplicatesForReplace = Inf, reduced = ~1)
+      res <- results(dds, alpha = 0.05)
+      res <- rownames_to_column(data.frame(res), "gene")
+      res$time <- t
+      res$celltype <- celltype
+      celltype_DE = rbind(celltype_DE, res)},
+      error = function(err){
+        bad_ct_time_combos <- c(bad_ct_time_combos, paste(celltype, t, sep = "_"))
+      }
+    )
+  }
+  filtered_celltype_DE <- filter(celltype_DE, padj <= 0.05)
+  ct_DE <- rbind(ct_DE, celltype_DE)
+  if (dim(filtered_celltype_DE)[1] == 0){
+    ct_no_sig_DE <- c(ct_no_sig_DE, celltype)
+  }
+  else {
+    ct_sig_DE <- c(ct_sig_DE, celltype)
+    filtered_ct_DE <- rbind(filtered_ct_DE, filtered_celltype_DE)
+  }
+}
+```
+
+## save DE results
+
+```{r}
+write_csv(ct_DE, "250113_short_celltype_cluster_DESeq_whole_atlas_v1_4_full_results.csv")
+write_csv(filtered_ct_DE, "250113_short_celltype_cluster_DESeq_whole_atlas_v1_4_filtered_results.csv")
+```
+
+# Session Info
+
+```{r}
+sessionInfo()
+```
